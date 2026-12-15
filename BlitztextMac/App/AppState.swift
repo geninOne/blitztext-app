@@ -98,6 +98,9 @@ final class AppState {
             if oldValue.customHotkeys != appSettings.customHotkeys || modesChanged {
                 hotkeyService.updateCustomHotkeys(appSettings.resolvedCustomHotkeys)
             }
+            if oldValue.fnChordModes != appSettings.fnChordModes || modesChanged {
+                hotkeyService.updateFnChords(appSettings.resolvedFnChords)
+            }
             if oldValue.historyRetention != appSettings.historyRetention {
                 history.updateRetention(appSettings.historyRetention)
             }
@@ -190,6 +193,44 @@ final class AppState {
         _ = LocalServerSettings.shared.config
         return TextRewriter.canRewrite(engine: appSettings.rewriteEngine)
     }
+
+    /// An own mode's model, nil for Standard and the built-in modes.
+    func modelChoice(for type: WorkflowType) -> ModeModel? {
+        ModeAI.choice(for: type, modes: appSettings.customModes)
+    }
+
+    /// Where this mode's AI step goes: its own model, otherwise the setting "KI-Modi".
+    func aiRoute(for type: WorkflowType) -> TextRewriter.Route {
+        _ = aiKeyRevision
+        _ = aiProvider
+        _ = LocalServerSettings.shared.config
+        return TextRewriter.route(engine: appSettings.rewriteEngine, choice: modelChoice(for: type))
+    }
+
+    /// The mode's AI step can start. Its own model counts, not the setting "KI-Modi".
+    func canRewrite(_ type: WorkflowType) -> Bool {
+        aiRoute(for: type) != .none
+    }
+
+    /// Whether the mode's AI step gets the text around the cursor.
+    func seesFieldContext(_ type: WorkflowType) -> Bool {
+        ModeAI.seesFieldContext(type, modes: appSettings.customModes, global: appSettings.aiSeesFieldContext)
+    }
+
+    /// A mode with an instruction that sends its text to the provider, also when the
+    /// setting "KI-Modi" keeps everything on this Mac.
+    var someModeUsesProvider: Bool {
+        appSettings.customModes.contains { mode in
+            guard mode.hasInstruction, mode.model != nil else { return false }
+            if case .provider = aiRoute(for: .custom(mode.id)) { return true }
+            return false
+        }
+    }
+
+    /// Own modes with an instruction that pick their own model.
+    var someModeHasOwnModel: Bool {
+        appSettings.customModes.contains { $0.hasInstruction && $0.model != nil }
+    }
     /// The setup assistant opens until it is finished or put off with "Später". Granting a
     /// permission closes the popover, so showing it once is not enough.
     var shouldShowOnboarding: Bool {
@@ -248,6 +289,7 @@ final class AppState {
             }
         }
         hotkeyService.updateCustomHotkeys(appSettings.resolvedCustomHotkeys)
+        hotkeyService.updateFnChords(appSettings.resolvedFnChords)
         refreshAccessibilityPermission()
         migrateToSetupAssistant()
         KeychainService.removeLegacyServerCredentials()
@@ -299,14 +341,14 @@ final class AppState {
                 : "Spracherkennung noch nicht geladen."
         case .textImprover, .dampfAblassen, .emojiText:
             guard canRewrite else {
-                return "Braucht Apple Intelligence oder einen API-Key."
+                return ModeAI.missingModelText
             }
             return type.subtitle
         case .custom(let id):
             guard let mode = appSettings.customMode(id: id) else { return "Diesen Modus gibt es nicht mehr." }
             guard mode.hasInstruction else { return "Ohne Anweisung: wortgenau." }
-            guard canRewrite else {
-                return "Braucht Apple Intelligence oder einen API-Key."
+            guard canRewrite(type) else {
+                return mode.model.map(TextRewriter.unavailableMessage(for:)) ?? ModeAI.missingModelText
             }
             return type.subtitle
         }
@@ -367,15 +409,29 @@ final class AppState {
         var settings = appSettings
         settings.removeCustomModeOrphans()
         guard settings.customHotkeys != appSettings.customHotkeys
+            || settings.fnChordModes != appSettings.fnChordModes
             || settings.appModeRules != appSettings.appModeRules
             || settings.websiteModeRules != appSettings.websiteModeRules else { return }
         appSettings = settings
     }
 
-    /// Badge label: the custom shortcut when set, otherwise the built-in fn shortcut. Empty for
-    /// an own mode without a shortcut.
+    /// The own shortcut of `type` if macOS accepted it. A refused one stays editable in the
+    /// settings but is not advertised.
+    func workingCustomHotkey(for type: WorkflowType) -> KeyCombo? {
+        guard !hotkeyService.failedCustomHotkeys.contains(type) else { return nil }
+        return appSettings.customHotkey(for: type)
+    }
+
+    /// The shortcut that starts `type`: its working own shortcut, otherwise its fn chord.
+    /// Empty when nothing starts it; it then only starts from the menu.
     func hotkeyLabel(for type: WorkflowType) -> String {
-        appSettings.customHotkey(for: type)?.displayLabel ?? type.hotkeyLabel
+        workingCustomHotkey(for: type)?.displayLabel ?? appSettings.fnChord(for: type)?.label ?? ""
+    }
+
+    /// Built-in modes (Lokal too, which the menu leaves out) and own modes, for the
+    /// shortcut list: every mode can get a chord back.
+    var shortcutModes: [WorkflowType] {
+        WorkflowType.builtIn + appSettings.customModes.map { .custom($0.id) }
     }
 
     func setCustomHotkey(_ combo: KeyCombo?, for type: WorkflowType) {
@@ -461,7 +517,7 @@ final class AppState {
         targetField = nil
         // A new dictation makes the offer for the previous one stale.
         lastInsertion = nil
-        readActiveField()
+        readActiveField(for: type)
 
         switch type {
         case .tapTalk:
@@ -492,7 +548,7 @@ final class AppState {
                 localModelName: selectedLocalModelName,
                 rewriteEngine: appSettings.rewriteEngine,
                 postProcessor: postProcessor,
-                fieldContext: fieldContextForAI
+                fieldContext: fieldContextForAI(type)
             )
             configureWorkflowHandlers(workflow)
             activeWorkflow = workflow
@@ -505,7 +561,7 @@ final class AppState {
                 localModelName: selectedLocalModelName,
                 rewriteEngine: appSettings.rewriteEngine,
                 postProcessor: postProcessor,
-                fieldContext: fieldContextForAI
+                fieldContext: fieldContextForAI(type)
             )
             configureWorkflowHandlers(workflow)
             activeWorkflow = workflow
@@ -518,7 +574,7 @@ final class AppState {
                 localModelName: selectedLocalModelName,
                 rewriteEngine: appSettings.rewriteEngine,
                 postProcessor: postProcessor,
-                fieldContext: fieldContextForAI
+                fieldContext: fieldContextForAI(type)
             )
             configureWorkflowHandlers(workflow)
             activeWorkflow = workflow
@@ -533,7 +589,7 @@ final class AppState {
                 localModelName: selectedLocalModelName,
                 rewriteEngine: appSettings.rewriteEngine,
                 postProcessor: postProcessor,
-                fieldContext: fieldContextForAI
+                fieldContext: fieldContextForAI(type)
             )
             configureWorkflowHandlers(workflow)
             activeWorkflow = workflow
@@ -553,21 +609,17 @@ final class AppState {
     func modeForShortcut(_ type: WorkflowType, frontmostApp: NSRunningApplication?) -> WorkflowType {
         guard type == .tapTalk, let app = frontmostApp else { return type }
 
-        if !appSettings.websiteModeRules.isEmpty,
-           FocusedFieldReader.isBrowser(app.bundleIdentifier),
-           let host = FocusedFieldReader.webHost(pid: app.processIdentifier, bundleID: app.bundleIdentifier),
-           let rule = appSettings.websiteModeRules
-               .filter({ WebsiteHost.matches(host, rule: $0.host) })
-               .max(by: { $0.host.count < $1.host.count }),
-           isWorkflowAvailable(rule.mode) {
-            return rule.mode
-        }
-
-        if let rule = appSettings.appModeRules.first(where: { $0.bundleID == app.bundleIdentifier }),
-           isWorkflowAvailable(rule.mode) {
-            return rule.mode
-        }
-        return type
+        let host: String? = {
+            guard !appSettings.websiteModeRules.isEmpty, FocusedFieldReader.isBrowser(app.bundleIdentifier) else { return nil }
+            return FocusedFieldReader.webHost(pid: app.processIdentifier, bundleID: app.bundleIdentifier)
+        }()
+        return ModeRuleResolution.mode(
+            bundleID: app.bundleIdentifier,
+            host: host,
+            appRules: appSettings.appModeRules,
+            websiteRules: appSettings.websiteModeRules,
+            isAvailable: isWorkflowAvailable
+        )
     }
 
     func isWorkflowAvailable(_ type: WorkflowType) -> Bool {
@@ -578,7 +630,7 @@ final class AppState {
             return selectedLocalModelIsInstalled && canRewrite
         case .custom:
             // Like the built-in AI modes; a deleted mode cannot run.
-            return modeExists(type) && selectedLocalModelIsInstalled && (!needsLanguageModel(type) || canRewrite)
+            return modeExists(type) && selectedLocalModelIsInstalled && (!needsLanguageModel(type) || canRewrite(type))
         }
     }
 
@@ -1213,10 +1265,10 @@ final class AppState {
 
     /// Reads the target field in the background while recording starts. Nothing is read
     /// when neither setting needs it.
-    private func readActiveField() {
+    private func readActiveField(for type: WorkflowType) {
         fieldReadTask?.cancel()
         activeField = nil
-        guard appSettings.fitToSurroundingText || appSettings.aiSeesFieldContext,
+        guard ModeAI.readsField(fitsToSurroundingText: appSettings.fitToSurroundingText, seesFieldContext: seesFieldContext(type)),
               let target = activePasteTarget else { return }
         let pid = target.processIdentifier
         let bundleID = target.bundleIdentifier
@@ -1229,10 +1281,12 @@ final class AppState {
         }
     }
 
-    /// Text around the cursor for the AI modes, when the user allowed it.
-    private var fieldContextForAI: @MainActor () -> String? {
-        { [weak self] in
-            guard let self, self.appSettings.aiSeesFieldContext else { return nil }
+    /// Text around the cursor for this mode's AI step, when the setting or the mode allows
+    /// it. Decided when the dictation starts, like the field read.
+    private func fieldContextForAI(_ type: WorkflowType) -> @MainActor () -> String? {
+        let allowed = seesFieldContext(type)
+        return { [weak self] in
+            guard allowed, let self else { return nil }
             return self.activeField?.aiContext
         }
     }

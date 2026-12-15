@@ -440,6 +440,7 @@ struct MenuBarView: View {
 
     private var dictationTitle: String {
         let hotkey = appState.hotkeyLabel(for: .tapTalk)
+        guard !hotkey.isEmpty else { return "Blitztext im Men\u{00FC} starten und sprechen" }
         switch appState.appSettings.hotkeyMode {
         case .hold: return "\(hotkey) halten und sprechen"
         default: return "\(hotkey) dr\u{00FC}cken und sprechen"
@@ -448,11 +449,19 @@ struct MenuBarView: View {
 
     private var statusIsLocal: Bool {
         if case .provider = appState.aiRoute { return false }
-        return true
+        return !appState.someModeUsesProvider
     }
 
-    /// Where the speech and the AI modes run right now.
+    /// Where the speech and the AI modes run right now: the setting "KI-Modi", and a note
+    /// when own modes pick another model.
     private var aiStatusText: String {
+        guard appState.someModeHasOwnModel else { return defaultAIStatusText }
+        return "Standard: " + defaultAIStatusText + (appState.someModeUsesProvider
+            ? " Eigene Modi k\u{00F6}nnen davon abweichen, mindestens einer geht an den Modell-Anbieter."
+            : " Eigene Modi k\u{00F6}nnen davon abweichen.")
+    }
+
+    private var defaultAIStatusText: String {
         switch appState.aiRoute {
         case .onDevice:
             return "Sprache und KI-Modi bleiben auf diesem Mac."

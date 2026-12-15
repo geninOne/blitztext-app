@@ -156,9 +156,11 @@ targets:
       # Own modes: model, mode type, rules, shortcut ids, history entries.
       - path: ../BlitztextShared/Modes/CustomMode.swift
       - path: Features/Workflows/WorkflowType.swift
+      - path: Features/Workflows/ModeAI.swift
       - path: Features/Settings/ModeRules.swift
       - path: Services/KeyCombo.swift
       - path: Services/HotkeyIDs.swift
+      - path: Services/FnChords.swift
       - path: Services/CustomModeFile.swift
       - path: Services/TranscriptHistoryStore.swift
       - path: Services/KeychainService.swift
